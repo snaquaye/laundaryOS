@@ -1,0 +1,37 @@
+# Local development and initial single-VPS deployment (spec 10.8).
+# Put Caddy or Nginx in front for TLS in production.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: laundryos
+      POSTGRES_USER: laundryos
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-laundryos}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U laundryos -d laundryos"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgres://laundryos:${POSTGRES_PASSWORD:-laundryos}@db:5432/laundryos?sslmode=disable&pool_max_conns=20
+      HTTP_ADDR: ":8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  pgdata:
