@@ -1,0 +1,737 @@
+openapi: 3.1.0
+info:
+  title: LaundryOS API
+  version: 0.1.0
+  summary: Internal laundry operations API for web, phone and tablet clients.
+  description: |
+    Milestone 1 (Phase 0 Foundation): authentication, staff, roles, locations,
+    location-scoped authorization and audit.
+
+    **Authentication.** `POST /auth/login` returns an opaque bearer token. Send it as
+    `Authorization: Bearer <token>`. Sessions expire after an idle period and an absolute
+    lifetime, and are revoked on logout, deactivation and password reset.
+
+    **Location context.** Send `X-Location-Id` to choose the active location. The server
+    validates it against the user's assigned locations (Owners may use any active
+    location). When omitted, the user's primary location is used.
+
+    **Errors** use RFC 9457 Problem Details (`application/problem+json`).
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+tags:
+  - name: Auth
+    description: Sign-in, sessions and the current user.
+  - name: Staff
+    description: Staff accounts, activation, password resets, role and location assignments.
+  - name: Roles
+    description: Role catalogue and permissions.
+  - name: Locations
+    description: Outlets and the central factory.
+  - name: Audit
+    description: Append-only record of sensitive changes.
+paths:
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Sign in with email and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/LoginResult' }
+                  message: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/TooManyRequests' }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Revoke the current session
+      responses:
+        '200': { $ref: '#/components/responses/EmptyOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/me:
+    get:
+      tags: [Auth]
+      operationId: getMe
+      summary: Current identity, roles, permissions and accessible locations
+      parameters:
+        - $ref: '#/components/parameters/LocationContext'
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Me' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      operationId: changePassword
+      summary: Change own password
+      description: Clears the temporary-password flag and signs out the user's other sessions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangePasswordRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/EmptyOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /roles:
+    get:
+      tags: [Roles]
+      operationId: listRoles
+      summary: Roles and the permissions each grants
+      responses:
+        '200':
+          description: Roles
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/RoleInfo' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /staff:
+    get:
+      tags: [Staff]
+      operationId: listStaff
+      summary: List staff visible to the caller
+      description: Owners see everyone; managers see staff sharing one of their locations. Requires `staff.read`.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Search'
+        - name: sortBy
+          in: query
+          schema: { type: string, enum: [fullName, email, createdAt, lastLoginAt], default: fullName }
+        - $ref: '#/components/parameters/SortDirection'
+        - name: role
+          in: query
+          schema: { $ref: '#/components/schemas/Role' }
+        - name: locationId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: isActive
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Staff page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Staff' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    post:
+      tags: [Staff]
+      operationId: createStaff
+      summary: Create a staff member with a temporary password
+      description: Requires `staff.manage` and `staff.assign_role` (Owner).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateStaffRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/StaffOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /staff/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [Staff]
+      operationId: getStaff
+      summary: Read a staff member
+      responses:
+        '200': { $ref: '#/components/responses/StaffOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Staff]
+      operationId: updateStaff
+      summary: Update profile fields
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateStaffRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/StaffOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /staff/{id}/deactivate:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      tags: [Staff]
+      operationId: deactivateStaff
+      summary: Deactivate an account and revoke its sessions
+      description: The last active Owner cannot be deactivated; users cannot deactivate themselves.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReasonRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/StaffOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /staff/{id}/activate:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      tags: [Staff]
+      operationId: activateStaff
+      summary: Reactivate an account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReasonRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/StaffOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /staff/{id}/reset-password:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    post:
+      tags: [Staff]
+      operationId: resetStaffPassword
+      summary: Set a temporary password and revoke sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ResetPasswordRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/EmptyOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /staff/{id}/roles:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    put:
+      tags: [Staff]
+      operationId: replaceStaffRoles
+      summary: Replace role assignments
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReplaceRolesRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/StaffOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /staff/{id}/locations:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    put:
+      tags: [Staff]
+      operationId: replaceStaffLocations
+      summary: Replace location access
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReplaceLocationsRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/StaffOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /locations:
+    get:
+      tags: [Locations]
+      operationId: listLocations
+      summary: List locations visible to the caller
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - $ref: '#/components/parameters/Search'
+        - name: sortBy
+          in: query
+          schema: { type: string, enum: [name, code, type, createdAt], default: name }
+        - $ref: '#/components/parameters/SortDirection'
+        - name: type
+          in: query
+          schema: { $ref: '#/components/schemas/LocationType' }
+        - name: isActive
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Location page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Location' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    post:
+      tags: [Locations]
+      operationId: createLocation
+      summary: Create an outlet or factory (Owner)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateLocationRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/LocationOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /locations/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Id'
+    get:
+      tags: [Locations]
+      operationId: getLocation
+      summary: Read a location the caller may access
+      responses:
+        '200': { $ref: '#/components/responses/LocationOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Locations]
+      operationId: updateLocation
+      summary: Update a location (Owner)
+      description: Type is immutable. Deactivating requires a reason.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateLocationRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/LocationOk' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /audit-logs:
+    get:
+      tags: [Audit]
+      operationId: listAuditLogs
+      summary: Search the audit log (Owner)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+        - name: entityType
+          in: query
+          schema: { type: string }
+        - name: entityId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: userId
+          in: query
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Audit page, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, meta]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/AuditLog' }
+                  meta: { $ref: '#/components/schemas/PageMeta' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque session token
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    LocationContext:
+      name: X-Location-Id
+      in: header
+      required: false
+      description: Active location for this request; validated against the user's access.
+      schema: { type: string, format: uuid }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    PageSize:
+      name: pageSize
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    Search:
+      name: search
+      in: query
+      schema: { type: string, maxLength: 100 }
+    SortDirection:
+      name: sortDirection
+      in: query
+      schema: { type: string, enum: [asc, desc], default: asc }
+  responses:
+    EmptyOk:
+      description: Operation completed
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              data: { type: 'null' }
+              message: { type: string }
+    StaffOk:
+      description: Staff member
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: '#/components/schemas/Staff' }
+              message: { type: string }
+    LocationOk:
+      description: Location
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [data]
+            properties:
+              data: { $ref: '#/components/schemas/Location' }
+              message: { type: string }
+    Unauthorized:
+      description: Missing, invalid or expired credentials
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Forbidden:
+      description: Authenticated but not permitted (permission, location, or password change required)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    NotFound:
+      description: Resource not found
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    Conflict:
+      description: Conflicts with current state (duplicate, last owner, no change)
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    ValidationError:
+      description: Request is malformed or fails validation
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+    TooManyRequests:
+      description: Rate limit exceeded
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    Problem:
+      type: object
+      description: RFC 9457 problem details
+      required: [type, title, status]
+      properties:
+        type: { type: string, examples: ['https://laundryos.app/problems/location-forbidden'] }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        requestId: { type: string }
+        errors:
+          type: object
+          description: Field name to message, for validation errors
+          additionalProperties: { type: string }
+    PageMeta:
+      type: object
+      required: [page, pageSize, totalItems, totalPages]
+      properties:
+        page: { type: integer }
+        pageSize: { type: integer }
+        totalItems: { type: integer, format: int64 }
+        totalPages: { type: integer, format: int64 }
+    Role:
+      type: string
+      enum: [Owner, OutletManager, OutletAttendant, FactoryManager, FactoryAttendant]
+    RoleInfo:
+      type: object
+      required: [name, permissions]
+      properties:
+        name: { $ref: '#/components/schemas/Role' }
+        permissions:
+          type: array
+          items: { type: string }
+    LocationType:
+      type: string
+      enum: [Outlet, Factory]
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+        clientType: { type: string, enum: [web, mobile, tablet, other], default: web }
+    LoginResult:
+      type: object
+      required: [accessToken, tokenType, expiresAt, idleTimeoutSeconds, user]
+      properties:
+        accessToken: { type: string, description: Opaque bearer token; store in platform secure storage }
+        tokenType: { type: string, const: Bearer }
+        expiresAt: { type: string, format: date-time, description: Absolute expiry }
+        idleTimeoutSeconds: { type: integer }
+        user: { $ref: '#/components/schemas/Me' }
+    ChangePasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword: { type: string }
+        newPassword:
+          type: string
+          minLength: 10
+          description: 10 to 72 bytes with at least one letter and one digit
+    MeLocation:
+      type: object
+      required: [id, name, code, type, isPrimary]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        code: { type: string }
+        type: { $ref: '#/components/schemas/LocationType' }
+        isPrimary: { type: boolean }
+    Me:
+      type: object
+      required: [id, fullName, email, roles, permissions, locations, allLocations, activeLocation, mustChangePassword]
+      properties:
+        id: { type: string, format: uuid }
+        fullName: { type: string }
+        email: { type: string, format: email }
+        roles:
+          type: array
+          items: { $ref: '#/components/schemas/Role' }
+        permissions:
+          type: array
+          items: { type: string }
+        locations:
+          type: array
+          items: { $ref: '#/components/schemas/MeLocation' }
+        allLocations: { type: boolean, description: 'True for Owners, who may act in any active location' }
+        activeLocation:
+          oneOf:
+            - $ref: '#/components/schemas/MeLocation'
+            - type: 'null'
+        mustChangePassword: { type: boolean }
+    StaffLocation:
+      type: object
+      required: [id, name, code, type, isActive, isPrimary]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        code: { type: string }
+        type: { $ref: '#/components/schemas/LocationType' }
+        isActive: { type: boolean }
+        isPrimary: { type: boolean }
+    Staff:
+      type: object
+      required: [id, fullName, email, phoneNumber, isActive, mustChangePassword, roles, locations, lastLoginAt, deactivatedAt, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        fullName: { type: string }
+        email: { type: string, format: email }
+        phoneNumber: { type: [string, 'null'] }
+        isActive: { type: boolean }
+        mustChangePassword: { type: boolean }
+        roles:
+          type: array
+          items: { $ref: '#/components/schemas/Role' }
+        locations:
+          type: array
+          items: { $ref: '#/components/schemas/StaffLocation' }
+        lastLoginAt: { type: [string, 'null'], format: date-time }
+        deactivatedAt: { type: [string, 'null'], format: date-time }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CreateStaffRequest:
+      type: object
+      additionalProperties: false
+      required: [fullName, email, temporaryPassword, roles]
+      properties:
+        fullName: { type: string, maxLength: 120 }
+        email: { type: string, format: email }
+        phoneNumber: { type: [string, 'null'] }
+        temporaryPassword: { type: string, minLength: 10 }
+        roles:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/Role' }
+        locationIds:
+          type: array
+          description: Required for non-Owner roles. Outlet roles need an outlet; factory roles need the factory.
+          items: { type: string, format: uuid }
+        primaryLocationId: { type: [string, 'null'], format: uuid }
+    UpdateStaffRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        fullName: { type: string, maxLength: 120 }
+        email: { type: string, format: email }
+        phoneNumber: { type: [string, 'null'] }
+    ReasonRequest:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason: { type: string, minLength: 1, maxLength: 500 }
+    ResetPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [temporaryPassword]
+      properties:
+        temporaryPassword: { type: string, minLength: 10 }
+        reason: { type: string }
+    ReplaceRolesRequest:
+      type: object
+      additionalProperties: false
+      required: [roles]
+      properties:
+        roles:
+          type: array
+          minItems: 1
+          items: { $ref: '#/components/schemas/Role' }
+        reason: { type: string }
+    ReplaceLocationsRequest:
+      type: object
+      additionalProperties: false
+      required: [locationIds]
+      properties:
+        locationIds:
+          type: array
+          items: { type: string, format: uuid }
+        primaryLocationId: { type: [string, 'null'], format: uuid }
+        reason: { type: string }
+    Location:
+      type: object
+      required: [id, name, code, type, address, phone, isActive, createdAt, updatedAt]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        code: { type: string, pattern: '^[A-Z0-9][A-Z0-9_-]{0,15}$' }
+        type: { $ref: '#/components/schemas/LocationType' }
+        address: { type: [string, 'null'] }
+        phone: { type: [string, 'null'] }
+        isActive: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CreateLocationRequest:
+      type: object
+      additionalProperties: false
+      required: [name, code, type]
+      properties:
+        name: { type: string, maxLength: 120 }
+        code: { type: string, description: 'Normalised to upper case; 1-16 of A-Z, 0-9, - or _' }
+        type: { $ref: '#/components/schemas/LocationType' }
+        address: { type: [string, 'null'] }
+        phone: { type: [string, 'null'] }
+    UpdateLocationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, maxLength: 120 }
+        code: { type: string }
+        address: { type: [string, 'null'] }
+        phone: { type: [string, 'null'] }
+        isActive: { type: boolean }
+        reason: { type: string, description: Required when deactivating }
+    AuditLog:
+      type: object
+      required: [id, action, entityType, createdAt]
+      properties:
+        id: { type: string, format: uuid }
+        userId: { type: [string, 'null'], format: uuid }
+        locationId: { type: [string, 'null'], format: uuid }
+        action: { type: string, examples: [staff.deactivated] }
+        entityType: { type: string }
+        entityId: { type: [string, 'null'], format: uuid }
+        oldValues: {}
+        newValues: {}
+        reason: { type: [string, 'null'] }
+        requestId: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }

@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: laundryos
+          POSTGRES_PASSWORD: laundryos
+          POSTGRES_DB: laundryos_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U laundryos -d laundryos_test"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: gofmt
+        run: test -z "$(gofmt -l .)"
+      - name: vet
+        run: go vet ./...
+      - name: test (unit + PostgreSQL integration)
+        env:
+          LAUNDRYOS_TEST_DATABASE_URL: postgres://laundryos:laundryos@localhost:5432/laundryos_test?sslmode=disable
+        run: go test -count=1 -p 1 -race ./...
+      - name: build
+        run: go build ./cmd/laundryos-api
+
+  openapi:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: npx -y @redocly/cli@latest lint api/openapi.yaml
